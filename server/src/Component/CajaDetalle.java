@@ -283,7 +283,7 @@ public class CajaDetalle {
 
                 double tipo_cambio = value.optDouble("monto_nacional")
                         / value.optDouble("monto_extranjera", value.optDouble("monto_nacional"));
-                tipo_cambio = Math.round(tipo_cambio * 100.0) / 100.0;
+                tipo_cambio = Math.round(tipo_cambio * 1000000.0) / 1000000.0; // 6 decimales: con 2 las tasas < 1 quedaban en 0.00
 
                 JSONObject det = new JSONObject();
                 det.put("key", SUtil.uuid());
@@ -376,7 +376,7 @@ public class CajaDetalle {
 
                 double tipo_cambio = value.optDouble("monto_nacional")
                         / value.optDouble("monto_extranjera", value.optDouble("monto_nacional"));
-                tipo_cambio = Math.round(tipo_cambio * 100.0) / 100.0;
+                tipo_cambio = Math.round(tipo_cambio * 1000000.0) / 1000000.0; // 6 decimales: con 2 las tasas < 1 quedaban en 0.00
 
                 JSONObject det = new JSONObject();
                 det.put("key", SUtil.uuid());
@@ -474,7 +474,7 @@ public class CajaDetalle {
             JSONObject empresaTipoPagoOrigen = EmpresaTipoPago.getByKey(key_empresa_tipo_pago_origen);
             JSONObject empresaTipoPagoDestino = EmpresaTipoPago.getByKey(key_empresa_tipo_pago_destino);
             double tipo_cambio = monto_origen / monto_destino;
-            tipo_cambio = Math.round(tipo_cambio * 100.0) / 100.0;
+            tipo_cambio = Math.round(tipo_cambio * 1000000.0) / 1000000.0; // 6 decimales: con 2 las tasas < 1 quedaban en 0.00
             JSONArray cajaDetalle = new JSONArray();
             JSONObject detalle1 = new JSONObject();
             detalle1.put("key", SUtil.uuid());
@@ -563,7 +563,7 @@ public class CajaDetalle {
                 value.put("empresa_tipo_pago", empresaTipoPago);
                 double tipo_cambio = value.optDouble("monto_nacional")
                         / value.optDouble("monto_extranjera", value.optDouble("monto_nacional"));
-                tipo_cambio = Math.round(tipo_cambio * 100.0) / 100.0;
+                tipo_cambio = Math.round(tipo_cambio * 1000000.0) / 1000000.0; // 6 decimales: con 2 las tasas < 1 quedaban en 0.00
                 JSONObject det = new JSONObject();
                 det.put("key", SUtil.uuid());
                 det.put("key_caja", keyCaja);
@@ -682,7 +682,7 @@ public class CajaDetalle {
 
                 double tipo_cambio = value.optDouble("monto_nacional")
                         / value.optDouble("monto_extranjera", value.optDouble("monto_nacional"));
-                tipo_cambio = Math.round(tipo_cambio * 100.0) / 100.0;
+                tipo_cambio = Math.round(tipo_cambio * 1000000.0) / 1000000.0; // 6 decimales: con 2 las tasas < 1 quedaban en 0.00
 
                 JSONObject det = new JSONObject();
                 det.put("key", SUtil.uuid());
@@ -897,7 +897,7 @@ public class CajaDetalle {
 
                 double tipo_cambio = value.optDouble("monto_nacional")
                         / value.optDouble("monto_extranjera", value.optDouble("monto_nacional"));
-                tipo_cambio = Math.round(tipo_cambio * 100.0) / 100.0;
+                tipo_cambio = Math.round(tipo_cambio * 1000000.0) / 1000000.0; // 6 decimales: con 2 las tasas < 1 quedaban en 0.00
 
                 JSONObject det = new JSONObject();
 
