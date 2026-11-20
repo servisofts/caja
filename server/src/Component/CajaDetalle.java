@@ -440,15 +440,6 @@ public class CajaDetalle {
                 consumidos.put(tj.getString("key"));
             }
 
-            conectInstance.insertArray("caja_detalle", cajaDetalle);
-
-            // obj.put("data",
-            // new JSONObject().put("cajaDetalle", cajaDetalle).put("tiposPago",
-            // tiposPago).put("cuotas", cuotas));
-
-            // obj.put("data", cajaDetalle.getJSONObject(0).put("tipos_pago",
-            // tiposPago).put("cuotas", cuotas));
-
             System.out.println("obj: " + obj);
 
             obj.put("component", "compra_venta");
@@ -457,6 +448,22 @@ public class CajaDetalle {
             if (!response.getString("estado").equals("exito")) {
                 throw new Exception(response.optString("error", "Error al registrar la compra"));
             }
+
+            // compra_venta decide si las cuotas son de una compra o de una venta (por la compra_venta de la cuota) y
+            // devuelve su asiento. El movimiento se inserta recién ahora para guardarlo con el signo y el asiento
+            // correctos: pagar a un proveedor sale de la caja (monto negativo); cobrar a un cliente entra.
+            JSONObject respData = response.optJSONObject("data");
+            String tipoCuotas = respData != null ? respData.optString("tipo", data.optString("tipo", "compra")) : data.optString("tipo", "compra");
+            JSONObject asientoAmort = respData != null ? respData.optJSONObject("asiento_contable") : null;
+            for (int i = 0; i < cajaDetalle.length(); i++) {
+                JSONObject det = cajaDetalle.getJSONObject(i);
+                if ("compra".equals(tipoCuotas)) det.put("monto", -Math.abs(det.getDouble("monto")));
+                if (asientoAmort != null && !asientoAmort.optString("key").isEmpty()) {
+                    det.put("key_comprobante", asientoAmort.getString("key"));
+                    det.put("codigo_comprobante", asientoAmort.optString("codigo"));
+                }
+            }
+            conectInstance.insertArray("caja_detalle", cajaDetalle);
 
             obj.put("estado", "exito");
             conectInstance.commit();
