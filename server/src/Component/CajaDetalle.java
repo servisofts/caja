@@ -50,6 +50,29 @@ public class CajaDetalle {
             case "anularAmortizacion":
                 anularAmortizacion(obj, session);
                 break;
+            case "anularGasto":
+                anularGasto(obj, session);
+                break;
+        }
+    }
+
+    // Anula un gasto: devuelve el dinero al mismo tipo de pago (movimiento "anulacion_gasto"), genera el
+    // asiento inverso y marca el gasto con datos_anulacion. Solo con la caja del gasto abierta.
+    public static void anularGasto(JSONObject obj, SSSessionAbstract session) {
+        ConectInstance conectInstance = null;
+        try {
+            conectInstance = new ConectInstance();
+            conectInstance.Transacction();
+            Contabilidad.anularGasto(obj, conectInstance);
+            conectInstance.commit();
+            obj.put("estado", "exito");
+        } catch (Exception e) {
+            if (conectInstance != null) conectInstance.rollback();
+            obj.put("estado", "error");
+            obj.put("error", e.getMessage());
+            e.printStackTrace();
+        } finally {
+            if (conectInstance != null) conectInstance.close();
         }
     }
 

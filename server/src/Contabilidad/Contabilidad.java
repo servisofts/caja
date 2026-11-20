@@ -907,13 +907,97 @@ public class Contabilidad {
             throw new Exception(resp == null ? "Contabilidad no respondio." : resp.optString("error", "Error al generar el asiento del gasto."));
 
         JSONObject asiento = resp.getJSONObject("data");
+        extra.put("monto_base", monto).put("iva", iva).put("key_cuenta_iva", key_cuenta_iva)
+                .put("key_cuenta_tipo_pago", data.getString("__cuenta_tipo_pago"));
         conectInstance.editObject("caja_detalle", new JSONObject()
                 .put("key", data.getString("key"))
                 .put("key_comprobante", asiento.getString("key"))
-                .put("codigo_comprobante", asiento.getString("codigo")));
+                .put("codigo_comprobante", asiento.getString("codigo"))
+                .put("data", extra));
         data.put("key_comprobante", asiento.getString("key"));
         data.put("codigo_comprobante", asiento.getString("codigo"));
         data.remove("__caja");
         data.remove("__cuenta_tipo_pago");
+    }
+
+    public static void anularGasto(JSONObject obj, ConectInstance conectInstance) throws Exception {
+        String key_gasto = obj.optString("key_caja_detalle", "");
+        String motivo = obj.optString("motivo", "").trim();
+        if (motivo.isEmpty())
+            throw new Exception("Escriba el motivo de la anulacion.");
+        JSONObject gasto = SPGConect.ejecutarConsultaObject("select (select to_json(cd.*) from caja_detalle cd where cd.key = '"
+                + sql(key_gasto) + "' and cd.tipo = 'gasto' and cd.estado > 0) as json");
+        if (gasto == null || gasto.isEmpty())
+            throw new Exception("No existe el gasto.");
+        if (gasto.has("datos_anulacion") && !gasto.isNull("datos_anulacion") && !gasto.optString("datos_anulacion").isEmpty())
+            throw new Exception("El gasto ya fue anulado.");
+        JSONObject caja = Caja.getByKey(gasto.getString("key_caja"));
+        if (caja == null || caja.optInt("estado", 0) != 1 || (caja.has("fecha_cierre") && !caja.isNull("fecha_cierre")))
+            throw new Exception("Solo se puede anular un gasto mientras su caja esta abierta.");
+        String key_empresa = caja.getString("key_empresa");
+
+        JSONObject extra = gasto.optJSONObject("data");
+        if (extra == null) extra = new JSONObject();
+        double monto_me = Math.abs(gasto.getDouble("monto"));
+        double monto = extra.has("monto_base") ? extra.getDouble("monto_base")
+                : Math.round(monto_me * gasto.optDouble("tipo_cambio", 1) * 100.0) / 100.0;
+        double iva = extra.optDouble("iva", 0);
+        String key_cuenta_iva = extra.optString("key_cuenta_iva", "");
+        String key_cuenta_tipo_pago = extra.optString("key_cuenta_tipo_pago", "");
+        if (key_cuenta_tipo_pago.isEmpty()) {
+            JSONObject etp = SPGConect.ejecutarConsultaObject("select (select to_json(e.*) from empresa_tipo_pago e where e.key = '"
+                    + sql(gasto.optString("key_empresa_tipo_pago")) + "') as json");
+            key_cuenta_tipo_pago = etp == null ? "" : etp.optString("key_cuenta_contable", "");
+        }
+        if (extra.optBoolean("con_factura", false) && !extra.has("iva")) {
+            // Gastos registrados antes de guardar el IVA: se recalcula con el % actual.
+            JSONObject env = SocketCliente.sendSinc("contabilidad", new JSONObject().put("component", "enviroment")
+                    .put("type", "getEnviroment").put("key_empresa", key_empresa).put("enviroment", "IVA"));
+            double porc = env == null || env.optJSONObject("data") == null ? 0 : env.getJSONObject("data").optDouble("observacion", 0);
+            JSONObject ajuste = getAjusteEmpresa(key_empresa, "credito_iva");
+            key_cuenta_iva = ajuste == null ? "" : ajuste.optString("key_cuenta_contable", ajuste.optString("key", ""));
+            iva = Math.round(monto * porc / 100.0 * 100.0) / 100.0;
+        }
+        if (key_cuenta_tipo_pago.isEmpty() || extra.optString("key_cuenta_contable", "").isEmpty())
+            throw new Exception("No se pueden reconstruir las cuentas del gasto para anularlo.");
+
+        String fecha = caja.getString("fecha");
+        String glosa = "Anulacion: " + gasto.optString("descripcion") + " (" + motivo + ")";
+        JSONObject tags = new JSONObject().put("key_usuario", obj.optString("key_usuario"))
+                .put("key_punto_venta", caja.optString("key_punto_venta")).put("key_caja", caja.optString("key"))
+                .put("key_sucursal", caja.optString("key_sucursal"));
+
+        JSONArray detalle = new JSONArray();
+        detalle.put(new JSONObject().put("key_cuenta_contable", key_cuenta_tipo_pago).put("glosa", glosa).put("debe", monto).put("tags", tags));
+        detalle.put(new JSONObject().put("key_cuenta_contable", extra.getString("key_cuenta_contable")).put("glosa", glosa)
+                .put("haber", Math.round((monto - iva) * 100.0) / 100.0).put("tags", tags));
+        if (iva > 0 && !key_cuenta_iva.isEmpty())
+            detalle.put(new JSONObject().put("key_cuenta_contable", key_cuenta_iva).put("glosa", glosa).put("haber", iva).put("tags", tags));
+
+        JSONObject resp = SocketCliente.sendSinc("contabilidad", new JSONObject()
+                .put("component", "asiento_contable").put("type", "set")
+                .put("key_usuario", obj.optString("key_usuario")).put("key_empresa", key_empresa)
+                .put("data", new JSONObject().put("tipo", "ingreso").put("fecha", fecha.substring(0, 10))
+                        .put("descripcion", "Anulacion de gasto de caja: " + gasto.optString("descripcion"))
+                        .put("observacion", glosa).put("detalle", detalle)));
+        if (resp == null || !"exito".equals(resp.optString("estado")) || resp.optJSONObject("data") == null)
+            throw new Exception(resp == null ? "Contabilidad no respondio." : resp.optString("error", "Error al generar el asiento de anulacion."));
+        JSONObject asiento = resp.getJSONObject("data");
+
+        String key_anulacion = SUtil.uuid();
+        conectInstance.insertArray("caja_detalle", new JSONArray().put(new JSONObject()
+                .put("key", key_anulacion).put("estado", 1).put("fecha_on", SUtil.now()).put("fecha", fecha)
+                .put("key_usuario", obj.optString("key_usuario")).put("key_caja", caja.getString("key"))
+                .put("tipo", "anulacion_gasto").put("descripcion", "Anulacion de gasto: " + gasto.optString("descripcion"))
+                .put("monto", monto_me).put("key_moneda", gasto.opt("key_moneda")).put("tipo_cambio", gasto.optDouble("tipo_cambio", 1))
+                .put("key_tipo_pago", gasto.opt("key_tipo_pago")).put("key_empresa_tipo_pago", gasto.opt("key_empresa_tipo_pago"))
+                .put("key_caja_detalle_original", gasto.getString("key"))
+                .put("key_comprobante", asiento.getString("key")).put("codigo_comprobante", asiento.getString("codigo"))));
+        conectInstance.editObject("caja_detalle", new JSONObject().put("key", gasto.getString("key"))
+                .put("datos_anulacion", new JSONObject().put("motivo", motivo).put("key_usuario", obj.optString("key_usuario"))
+                        .put("fecha", SUtil.now()).put("key_caja_detalle_anulacion", key_anulacion)
+                        .put("codigo_comprobante", asiento.getString("codigo"))));
+        obj.put("data", new JSONObject().put("key_caja_detalle_anulacion", key_anulacion)
+                .put("codigo_comprobante", asiento.getString("codigo")));
     }
 }
