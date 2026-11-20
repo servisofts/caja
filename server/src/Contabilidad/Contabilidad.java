@@ -758,4 +758,162 @@ public class Contabilidad {
 
     }
 
+
+    // ---------------------------------------------------------------------------------------------
+    // Gasto pagado desde la caja (luz, limpieza, refrigerio...). Sale de un tipo de pago del punto de
+    // venta (efectivo -> se valida el saldo; banco/QR -> sin validar saldo) y genera el asiento:
+    //   Debe  cuenta de gasto (tipo GASTO)            monto - IVA
+    //   Debe  IVA credito fiscal (solo con factura)   IVA
+    //   Haber cuenta del tipo de pago                 monto
+    // prepararGasto valida y completa el caja_detalle ANTES de insertarlo; gasto() arma el asiento DESPUES.
+    // ---------------------------------------------------------------------------------------------
+    private static String sql(String v) {
+        return v == null ? "" : v.replace("'", "''");
+    }
+
+    public static void prepararGasto(JSONObject obj, ConectInstance conectInstance) throws Exception {
+        JSONObject data = obj.getJSONObject("data");
+        JSONObject caja = Caja.getByKey(data.optString("key_caja"));
+        if (caja == null || caja.isEmpty())
+            throw new Exception("No existe la caja.");
+        if (caja.optInt("estado", 0) != 1 || (caja.has("fecha_cierre") && !caja.isNull("fecha_cierre")))
+            throw new Exception("La caja esta cerrada.");
+        String key_empresa = caja.getString("key_empresa");
+        obj.put("key_empresa", key_empresa);
+
+        double monto = Math.abs(data.optDouble("monto", 0));
+        monto = Math.round(monto * 100.0) / 100.0;
+        if (monto <= 0)
+            throw new Exception("El monto del gasto tiene que ser mayor a 0.");
+        if (data.optString("descripcion", "").trim().isEmpty())
+            throw new Exception("Escriba una descripcion del gasto.");
+
+        // Cuenta de gasto: de la empresa y de tipo GASTO (costos 5.x y gastos 6.x).
+        String key_cuenta_gasto = data.optString("key_cuenta_contable", "");
+        if (key_cuenta_gasto.isEmpty())
+            throw new Exception("Seleccione la cuenta de gasto.");
+        JSONObject cuenta = SocketCliente.sendSinc("contabilidad", new JSONObject()
+                .put("component", "cuenta_contable").put("type", "getByKey").put("key", key_cuenta_gasto));
+        cuenta = cuenta == null ? null : cuenta.optJSONObject("data");
+        if (cuenta == null || !key_empresa.equals(cuenta.optString("key_empresa"))
+                || !"GASTO".equalsIgnoreCase(cuenta.optString("tipo")) || cuenta.optInt("estado", 0) <= 0)
+            throw new Exception("La cuenta seleccionada no es una cuenta de gasto de la empresa.");
+
+        // Tipo de pago: habilitado en el punto de venta de la caja; efectivo o banco (no credito).
+        String key_etp = data.optString("key_empresa_tipo_pago", "");
+        JSONObject etp = SPGConect.ejecutarConsultaObject("select (select to_json(e.*) from empresa_tipo_pago e "
+                + "join empresa_tipo_pago_punto_venta pv on pv.key_empresa_tipo_pago = e.key and pv.estado > 0 "
+                + "where e.key = '" + sql(key_etp) + "' and e.estado > 0 and pv.key_punto_venta = '"
+                + sql(caja.getString("key_punto_venta")) + "' limit 1) as json");
+        if (etp == null || etp.isEmpty())
+            throw new Exception("El tipo de pago no esta habilitado en este punto de venta.");
+        String key_tipo_pago = etp.optString("key_tipo_pago");
+        if (!"caja".equals(key_tipo_pago) && !"banco".equals(key_tipo_pago))
+            throw new Exception("Un gasto solo se puede pagar con efectivo o banco.");
+        if (etp.optString("key_cuenta_contable", "").isEmpty())
+            throw new Exception("El tipo de pago no tiene cuenta contable.");
+
+        if ("caja".equals(key_tipo_pago)) {
+            double saldo = 0;
+            JSONArray saldos = Caja.getMontoCajaTipoPago(caja.getString("key"));
+            for (int i = 0; saldos != null && i < saldos.length(); i++) {
+                JSONObject item = saldos.getJSONObject(i);
+                if (key_etp.equals(item.optString("key_empresa_tipo_pago")))
+                    saldo += item.optDouble("monto", 0);
+            }
+            saldo = Math.round(saldo * 100.0) / 100.0;
+            if (saldo < monto)
+                throw new Exception("No hay suficiente efectivo en caja para este gasto (disponible " + saldo + ").");
+        }
+
+        double tipo_cambio = 1;
+        String key_moneda = etp.optString("key_moneda", "");
+        if (!key_moneda.isEmpty()) {
+            JSONObject moneda = getMoneda(key_empresa, key_moneda);
+            tipo_cambio = moneda == null ? 1 : moneda.optDouble("tipo_cambio", 1);
+            data.put("key_moneda", key_moneda);
+        }
+
+        boolean con_factura = data.optBoolean("con_factura", false);
+        data.put("monto", monto * -1);
+        data.put("tipo_cambio", tipo_cambio);
+        data.put("key_tipo_pago", key_tipo_pago);
+        data.put("key_empresa_tipo_pago", key_etp);
+        if (!data.has("fecha") || data.isNull("fecha") || data.optString("fecha").isEmpty())
+            data.put("fecha", caja.getString("fecha"));
+        // Datos del gasto guardados en el movimiento (columna json "data").
+        data.put("data", new JSONObject()
+                .put("key_cuenta_contable", key_cuenta_gasto)
+                .put("cuenta", cuenta.optString("codigo") + " " + cuenta.optString("descripcion"))
+                .put("con_factura", con_factura)
+                .put("nit", data.optString("nit", ""))
+                .put("nro_factura", data.optString("nro_factura", "")));
+        data.put("__cuenta_tipo_pago", etp.getString("key_cuenta_contable"));
+        data.put("__caja", caja);
+    }
+
+    public static void gasto(JSONObject obj, ConectInstance conectInstance) throws Exception {
+        JSONObject data = obj.getJSONObject("data");
+        JSONObject caja = data.getJSONObject("__caja");
+        String key_empresa = obj.getString("key_empresa");
+        JSONObject extra = data.getJSONObject("data");
+
+        double monto_me = Math.abs(data.getDouble("monto"));
+        double monto = Math.round(monto_me * data.optDouble("tipo_cambio", 1) * 100.0) / 100.0;
+
+        double iva = 0;
+        String key_cuenta_iva = "";
+        if (extra.optBoolean("con_factura", false)) {
+            JSONObject env = SocketCliente.sendSinc("contabilidad", new JSONObject()
+                    .put("component", "enviroment").put("type", "getEnviroment")
+                    .put("key_empresa", key_empresa).put("enviroment", "IVA"));
+            double porc_iva = env == null || env.optJSONObject("data") == null ? 0
+                    : env.getJSONObject("data").optDouble("observacion", 0);
+            JSONObject ajuste = getAjusteEmpresa(key_empresa, "credito_iva");
+            // getByKeyAjuste devuelve la cuenta contable configurada (su "key" es la cuenta).
+            key_cuenta_iva = ajuste == null ? "" : ajuste.optString("key_cuenta_contable", ajuste.optString("key", ""));
+            if (porc_iva <= 0 || key_cuenta_iva.isEmpty())
+                throw new Exception("Para gastos con factura falta configurar el IVA o la cuenta 'IVA Credito Fiscal' de la empresa.");
+            iva = Math.round(monto * porc_iva / 100.0 * 100.0) / 100.0;
+        }
+
+        JSONObject tags = new JSONObject()
+                .put("key_usuario", obj.optString("key_usuario"))
+                .put("key_punto_venta", caja.optString("key_punto_venta"))
+                .put("key_caja", caja.optString("key"))
+                .put("key_sucursal", caja.optString("key_sucursal"));
+        String glosa = data.getString("descripcion");
+
+        JSONArray detalle = new JSONArray();
+        detalle.put(new JSONObject().put("key_cuenta_contable", extra.getString("key_cuenta_contable"))
+                .put("glosa", glosa).put("debe", Math.round((monto - iva) * 100.0) / 100.0).put("tags", tags));
+        if (iva > 0)
+            detalle.put(new JSONObject().put("key_cuenta_contable", key_cuenta_iva)
+                    .put("glosa", "IVA credito fiscal - " + glosa).put("debe", iva).put("tags", tags));
+        detalle.put(new JSONObject().put("key_cuenta_contable", data.getString("__cuenta_tipo_pago"))
+                .put("glosa", glosa).put("haber", monto).put("tags", tags));
+
+        JSONObject comprobante = new JSONObject()
+                .put("tipo", "egreso")
+                .put("fecha", data.getString("fecha").substring(0, 10))
+                .put("descripcion", "Gasto de caja: " + glosa)
+                .put("observacion", glosa)
+                .put("detalle", detalle);
+        JSONObject resp = SocketCliente.sendSinc("contabilidad", new JSONObject()
+                .put("component", "asiento_contable").put("type", "set")
+                .put("key_usuario", obj.optString("key_usuario")).put("key_empresa", key_empresa)
+                .put("data", comprobante));
+        if (resp == null || !"exito".equals(resp.optString("estado")) || resp.optJSONObject("data") == null)
+            throw new Exception(resp == null ? "Contabilidad no respondio." : resp.optString("error", "Error al generar el asiento del gasto."));
+
+        JSONObject asiento = resp.getJSONObject("data");
+        conectInstance.editObject("caja_detalle", new JSONObject()
+                .put("key", data.getString("key"))
+                .put("key_comprobante", asiento.getString("key"))
+                .put("codigo_comprobante", asiento.getString("codigo")));
+        data.put("key_comprobante", asiento.getString("key"));
+        data.put("codigo_comprobante", asiento.getString("codigo"));
+        data.remove("__caja");
+        data.remove("__cuenta_tipo_pago");
+    }
 }

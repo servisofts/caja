@@ -1100,10 +1100,18 @@ public class CajaDetalle {
             data.put("estado", 1);
             data.put("fecha_on", SUtil.now());
             data.put("key_usuario", obj.getString("key_usuario"));
+            if ("gasto".equals(data.optString("tipo"))) {
+                Contabilidad.prepararGasto(obj, conectInstance);
+            }
             JSONObject newData = new JSONObject(data.toString());
+            newData.remove("__caja");
+            newData.remove("__cuenta_tipo_pago");
 
             conectInstance.insertArray(COMPONENT, new JSONArray().put(newData));
             switch (data.getString("tipo")) {
+                case "gasto":
+                    Contabilidad.gasto(obj, conectInstance);
+                    break;
                 case "ingreso":
                     Contabilidad.ingreso(obj, conectInstance);
                     break;
