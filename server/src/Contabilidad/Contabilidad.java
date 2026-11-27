@@ -936,6 +936,15 @@ public class Contabilidad {
             throw new Exception(resp == null ? "Contabilidad no respondio." : resp.optString("error", "Error al generar el asiento del gasto."));
 
         JSONObject asiento = resp.getJSONObject("data");
+        if (calc != null) {
+            // Reporte de impuestos (contabilidad asiento_impuesto, fase 3a). No corta el gasto si falla.
+            SocketCliente.sendSinc("contabilidad", new JSONObject()
+                    .put("component", "asiento_impuesto").put("type", "registro").put("key_empresa", key_empresa)
+                    .put("key_asiento_contable", asiento.getString("key")).put("operacion", "gasto")
+                    .put("fecha", data.getString("fecha")).put("calc", calc)
+                    .put("factura", new JSONObject().put("nit", extra.optString("nit", ""))
+                            .put("nro_factura", extra.optString("nro_factura", ""))));
+        }
         extra.put("monto_base", monto).put("iva", iva).put("key_cuenta_iva", key_cuenta_iva)
                 .put("key_cuenta_tipo_pago", data.getString("__cuenta_tipo_pago"));
         conectInstance.editObject("caja_detalle", new JSONObject()
@@ -1012,6 +1021,10 @@ public class Contabilidad {
         if (resp == null || !"exito".equals(resp.optString("estado")) || resp.optJSONObject("data") == null)
             throw new Exception(resp == null ? "Contabilidad no respondio." : resp.optString("error", "Error al generar el asiento de anulacion."));
         JSONObject asiento = resp.getJSONObject("data");
+        if (!gasto.isNull("key_comprobante") && !gasto.optString("key_comprobante").isEmpty())
+            SocketCliente.sendSinc("contabilidad", new JSONObject()
+                    .put("component", "asiento_impuesto").put("type", "anular").put("key_empresa", key_empresa)
+                    .put("key_asiento_contable", gasto.getString("key_comprobante")));
 
         String key_anulacion = SUtil.uuid();
         conectInstance.insertArray("caja_detalle", new JSONArray().put(new JSONObject()
