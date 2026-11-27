@@ -852,6 +852,20 @@ public class Contabilidad {
         data.put("__caja", caja);
     }
 
+    // Impuestos de un gasto con factura según el catálogo de contabilidad (impuesto/calcular). null si la empresa no
+    // tiene catálogo: se usa el IVA de enviroment y el ajuste credito_iva como antes.
+    static JSONObject calcularImpuestosGasto(String key_empresa, double monto) throws Exception {
+        JSONObject resp = SocketCliente.sendSinc("contabilidad", new JSONObject()
+                .put("component", "impuesto").put("type", "calcular").put("key_empresa", key_empresa)
+                .put("data", new JSONObject().put("aplica", "compra").put("facturar", true)
+                        .put("detalle", new JSONArray().put(new JSONObject().put("key", "0").put("total", monto)))));
+        if (resp == null || !"exito".equals(resp.optString("estado")))
+            throw new Exception(resp == null ? "Contabilidad no respondió al calcular los impuestos del gasto."
+                    : resp.optString("error", "Error al calcular los impuestos del gasto."));
+        JSONObject calc = resp.getJSONObject("data");
+        return calc.optBoolean("activo", false) ? calc : null;
+    }
+
     public static void gasto(JSONObject obj, ConectInstance conectInstance) throws Exception {
         JSONObject data = obj.getJSONObject("data");
         JSONObject caja = data.getJSONObject("__caja");
@@ -863,7 +877,22 @@ public class Contabilidad {
 
         double iva = 0;
         String key_cuenta_iva = "";
-        if (extra.optBoolean("con_factura", false)) {
+        JSONObject calc = extra.optBoolean("con_factura", false) ? calcularImpuestosGasto(key_empresa, monto) : null;
+        if (calc != null) {
+            // Empresa con catálogo de impuestos (developers/modulos/impuestos-plan.md): IVA y cuenta del catálogo.
+            JSONArray totales = calc.getJSONArray("totales");
+            for (int i = 0; i < totales.length(); i++) {
+                JSONObject t = totales.getJSONObject(i);
+                double m = t.getDouble("monto");
+                if (m <= 0 || t.optString("calculo").equals("excluido"))
+                    continue;
+                if (!key_cuenta_iva.isEmpty() && !key_cuenta_iva.equals(t.getString("key_cuenta_contable")))
+                    throw new Exception("El gasto tiene impuestos con cuentas distintas; regístrelo como comprobante manual.");
+                key_cuenta_iva = t.getString("key_cuenta_contable");
+                iva += m;
+            }
+            iva = Math.round(iva * 100.0) / 100.0;
+        } else if (extra.optBoolean("con_factura", false)) {
             JSONObject env = SocketCliente.sendSinc("contabilidad", new JSONObject()
                     .put("component", "enviroment").put("type", "getEnviroment")
                     .put("key_empresa", key_empresa).put("enviroment", "IVA"));
