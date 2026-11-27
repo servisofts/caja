@@ -813,6 +813,24 @@ public class Contabilidad {
         if (etp.optString("key_cuenta_contable", "").isEmpty())
             throw new Exception("El tipo de pago no tiene cuenta contable.");
 
+        // Retención (fase 3b): gasto sin factura con { grupo, modo }. Al retener sale de la caja solo lo que recibe el
+        // proveedor. Solo en moneda base.
+        JSONObject retencion = data.optJSONObject("retencion");
+        JSONObject calcRet = null;
+        if (retencion != null && !retencion.optString("grupo", "").isEmpty()) {
+            if (data.optBoolean("con_factura", false))
+                throw new Exception("La retencion es solo para gastos sin factura.");
+            calcRet = calcularImpuestosGasto(key_empresa, monto, false, retencion);
+            if (calcRet == null || calcRet.isNull("retencion"))
+                throw new Exception("La empresa no tiene retenciones configuradas en Contabilidad -> Impuestos.");
+            if (!etp.optString("key_moneda", "").isEmpty()) {
+                JSONObject mon = getMoneda(key_empresa, etp.optString("key_moneda"));
+                if (mon != null && mon.optDouble("tipo_cambio", 1) != 1)
+                    throw new Exception("La retencion solo se puede aplicar a pagos en la moneda base.");
+            }
+            monto = calcRet.getJSONObject("retencion").getDouble("pago_proveedor");
+        }
+
         if ("caja".equals(key_tipo_pago)) {
             double saldo = 0;
             JSONArray saldos = Caja.getMontoCajaTipoPago(caja.getString("key"));
@@ -848,6 +866,9 @@ public class Contabilidad {
                 .put("con_factura", con_factura)
                 .put("nit", data.optString("nit", ""))
                 .put("nro_factura", data.optString("nro_factura", "")));
+        if (calcRet != null)
+            data.getJSONObject("data").put("retencion", calcRet.getJSONObject("retencion"));
+        data.remove("retencion");
         data.put("__cuenta_tipo_pago", etp.getString("key_cuenta_contable"));
         data.put("__caja", caja);
     }
@@ -855,10 +876,19 @@ public class Contabilidad {
     // Impuestos de un gasto con factura según el catálogo de contabilidad (impuesto/calcular). null si la empresa no
     // tiene catálogo: se usa el IVA de enviroment y el ajuste credito_iva como antes.
     static JSONObject calcularImpuestosGasto(String key_empresa, double monto) throws Exception {
+        return calcularImpuestosGasto(key_empresa, monto, true, null);
+    }
+
+    // retencion: { grupo, modo: retener | asumir } (fase 3b, solo sin factura) o null.
+    static JSONObject calcularImpuestosGasto(String key_empresa, double monto, boolean facturar, JSONObject retencion)
+            throws Exception {
+        JSONObject datos = new JSONObject().put("aplica", "compra").put("facturar", facturar)
+                .put("detalle", new JSONArray().put(new JSONObject().put("key", "0").put("total", monto)));
+        if (retencion != null)
+            datos.put("retencion", retencion);
         JSONObject resp = SocketCliente.sendSinc("contabilidad", new JSONObject()
                 .put("component", "impuesto").put("type", "calcular").put("key_empresa", key_empresa)
-                .put("data", new JSONObject().put("aplica", "compra").put("facturar", true)
-                        .put("detalle", new JSONArray().put(new JSONObject().put("key", "0").put("total", monto)))));
+                .put("data", datos));
         if (resp == null || !"exito".equals(resp.optString("estado")))
             throw new Exception(resp == null ? "Contabilidad no respondió al calcular los impuestos del gasto."
                     : resp.optString("error", "Error al calcular los impuestos del gasto."));
@@ -914,6 +944,25 @@ public class Contabilidad {
         String glosa = data.getString("descripcion");
 
         JSONArray detalle = new JSONArray();
+        JSONObject ret = extra.optJSONObject("retencion");
+        if (ret != null) {
+            // Gasto por el monto acordado; cada componente a su cuenta por pagar; si la asume la empresa, su costo a la
+            // cuenta de gasto de la retención; del pago sale lo que recibe el proveedor (data.monto ya es ese).
+            detalle.put(new JSONObject().put("key_cuenta_contable", extra.getString("key_cuenta_contable"))
+                    .put("glosa", glosa).put("debe", ret.getDouble("monto_acordado")).put("tags", tags));
+            JSONArray lr = ret.getJSONArray("lineas");
+            for (int i = 0; i < lr.length(); i++) {
+                JSONObject l = lr.getJSONObject(i);
+                if (l.getDouble("monto") <= 0)
+                    continue;
+                String g = "Retencion " + l.optString("descripcion") + " - " + glosa;
+                if ("asumir".equals(ret.optString("modo")))
+                    detalle.put(new JSONObject().put("key_cuenta_contable", l.getString("key_cuenta_gasto"))
+                            .put("glosa", g).put("debe", l.getDouble("monto")).put("tags", tags));
+                detalle.put(new JSONObject().put("key_cuenta_contable", l.getString("key_cuenta_contable"))
+                        .put("glosa", g).put("haber", l.getDouble("monto")).put("tags", tags));
+            }
+        } else
         detalle.put(new JSONObject().put("key_cuenta_contable", extra.getString("key_cuenta_contable"))
                 .put("glosa", glosa).put("debe", Math.round((monto - iva) * 100.0) / 100.0).put("tags", tags));
         if (iva > 0)
@@ -936,6 +985,8 @@ public class Contabilidad {
             throw new Exception(resp == null ? "Contabilidad no respondio." : resp.optString("error", "Error al generar el asiento del gasto."));
 
         JSONObject asiento = resp.getJSONObject("data");
+        if (ret != null)
+            calc = new JSONObject().put("totales", ret.getJSONArray("lineas"));
         if (calc != null) {
             // Reporte de impuestos (contabilidad asiento_impuesto, fase 3a). No corta el gasto si falla.
             SocketCliente.sendSinc("contabilidad", new JSONObject()
@@ -1007,10 +1058,28 @@ public class Contabilidad {
 
         JSONArray detalle = new JSONArray();
         detalle.put(new JSONObject().put("key_cuenta_contable", key_cuenta_tipo_pago).put("glosa", glosa).put("debe", monto).put("tags", tags));
+        JSONObject ret = extra.optJSONObject("retencion");
+        if (ret != null) {
+            // Inversa del asiento con retención (ver gasto): gasto por el acordado, retenciones y su gasto si se asumió.
+            detalle.put(new JSONObject().put("key_cuenta_contable", extra.getString("key_cuenta_contable")).put("glosa", glosa)
+                    .put("haber", ret.getDouble("monto_acordado")).put("tags", tags));
+            JSONArray lr = ret.getJSONArray("lineas");
+            for (int i = 0; i < lr.length(); i++) {
+                JSONObject l = lr.getJSONObject(i);
+                if (l.getDouble("monto") <= 0)
+                    continue;
+                if ("asumir".equals(ret.optString("modo")))
+                    detalle.put(new JSONObject().put("key_cuenta_contable", l.getString("key_cuenta_gasto")).put("glosa", glosa)
+                            .put("haber", l.getDouble("monto")).put("tags", tags));
+                detalle.put(new JSONObject().put("key_cuenta_contable", l.getString("key_cuenta_contable")).put("glosa", glosa)
+                        .put("debe", l.getDouble("monto")).put("tags", tags));
+            }
+        } else {
         detalle.put(new JSONObject().put("key_cuenta_contable", extra.getString("key_cuenta_contable")).put("glosa", glosa)
                 .put("haber", Math.round((monto - iva) * 100.0) / 100.0).put("tags", tags));
         if (iva > 0 && !key_cuenta_iva.isEmpty())
             detalle.put(new JSONObject().put("key_cuenta_contable", key_cuenta_iva).put("glosa", glosa).put("haber", iva).put("tags", tags));
+        }
 
         JSONObject resp = SocketCliente.sendSinc("contabilidad", new JSONObject()
                 .put("component", "asiento_contable").put("type", "set")
