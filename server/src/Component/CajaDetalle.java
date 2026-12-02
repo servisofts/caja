@@ -3,6 +3,7 @@ package Component;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import Contabilidad.Comision;
 import Contabilidad.Contabilidad;
 import Servisofts.SPG;
 import Servisofts.SPGConect;
@@ -53,7 +54,42 @@ public class CajaDetalle {
             case "anularGasto":
                 anularGasto(obj, session);
                 break;
+            case "comisionesPagos":
+                comisionesPagos(obj);
+                break;
         }
+    }
+
+    /**
+     * Comisión ya registrada al cobrar (Contabilidad.Comision) de pagos con tarjeta, para la liquidación de Linkser (serp):
+     * {key_empresa, cobros:[key pago], reembolsos:[key pago]} -> {cobros, reembolsos} en moneda base. cobros = comisiones
+     * registradas; reembolsos = comisiones revertidas al anular esos pagos.
+     */
+    public static void comisionesPagos(JSONObject obj) {
+        try {
+            String empresa = obj.getString("key_empresa").replace("'", "");
+            String cobros = lista(obj.optJSONArray("cobros")), reembolsos = lista(obj.optJSONArray("reembolsos"));
+            JSONObject r = SPGConect.ejecutarConsultaObject("select json_build_object("
+                    + "'cobros', coalesce(sum((cd.data->>'monto_base')::numeric) filter (where cd.tipo = 'comision' and cd.data->>'pago_tarjeta' = any(array[" + cobros + "]::text[])), 0), "
+                    + "'reembolsos', coalesce(sum((cd.data->>'monto_base')::numeric) filter (where cd.tipo <> 'comision' and cd.data->>'pago_tarjeta' = any(array[" + reembolsos + "]::text[])), 0)"
+                    + ") as json from caja_detalle cd join caja c on c.key = cd.key_caja "
+                    + "where c.key_empresa = '" + empresa + "' and cd.estado > 0 and cd.data->>'comision' = 'true'");
+            obj.put("data", r);
+            obj.put("estado", "exito");
+        } catch (Exception e) {
+            e.printStackTrace();
+            obj.put("estado", "error");
+            obj.put("error", e.getMessage());
+        }
+    }
+
+    private static String lista(JSONArray keys) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; keys != null && i < keys.length(); i++) {
+            if (sb.length() > 0) sb.append(",");
+            sb.append("'").append(keys.optString(i).replace("'", "")).append("'");
+        }
+        return sb.toString();
     }
 
     // Anula un gasto: devuelve el dinero al mismo tipo de pago (movimiento "anulacion_gasto"), genera el
@@ -150,6 +186,33 @@ public class CajaDetalle {
             reversion.put("key_usuario", obj.getString("key_usuario"));
 
             conectInstance.insertArray(COMPONENT, new JSONArray().put(reversion));
+
+            // Comisión del cobro (Contabilidad.Comision): se revierte igual que el cobro. Si falla, la amortización
+            // igual queda anulada (compra_venta ya la revirtió) y se avisa.
+            JSONArray comisiones = Comision.deCobro(key_caja_detalle);
+            if (comisiones.length() > 0) {
+                try {
+                    JSONArray reversiones = new JSONArray();
+                    for (int i = 0; i < comisiones.length(); i++) {
+                        JSONObject c = comisiones.getJSONObject(i);
+                        reversiones.put(new JSONObject(c.toString())
+                                .put("key", SUtil.uuid())
+                                .put("key_caja", cajaDestino.getString("key"))
+                                .put("monto", c.getDouble("monto") * -1)
+                                .put("descripcion", "ANULACION: " + c.optString("descripcion"))
+                                .put("tipo", "reversion_comision")
+                                .put("fecha_on", SUtil.now())
+                                .put("fecha", SUtil.now())
+                                .put("estado", 1)
+                                .put("key_usuario", obj.getString("key_usuario")));
+                    }
+                    Comision.asentar(reversiones, cajaDestino, obj.getString("key_empresa"), obj.getString("key_usuario"), true);
+                    conectInstance.insertArray(COMPONENT, reversiones);
+                } catch (Exception ec) {
+                    ec.printStackTrace();
+                    obj.put("advertencia", "No se pudo revertir la comisión del cobro: " + ec.getMessage());
+                }
+            }
 
             obj.put("data", data);
             obj.put("estado", "exito");
@@ -464,6 +527,26 @@ public class CajaDetalle {
                 }
             }
             conectInstance.insertArray("caja_detalle", cajaDetalle);
+
+            // Comisión del tipo de pago (solo al cobrar a un cliente). Si falla, el cobro igual queda y se avisa.
+            if (!"compra".equals(tipoCuotas)) {
+                JSONArray comisiones = new JSONArray();
+                for (int i = 0; i < names.length; i++) {
+                    JSONObject value = tiposPago.getJSONObject(names[i]);
+                    JSONObject c = Comision.movimiento(value.getJSONObject("empresa_tipo_pago"), cajaDetalle.getJSONObject(i),
+                            value.optDouble("monto_nacional", 0));
+                    if (c != null) comisiones.put(c);
+                }
+                if (comisiones.length() > 0) {
+                    try {
+                        Comision.asentar(comisiones, Caja.getByKey(key_caja), key_empresa, key_usuario, false);
+                        conectInstance.insertArray("caja_detalle", comisiones);
+                    } catch (Exception ec) {
+                        ec.printStackTrace();
+                        obj.put("advertencia", "No se pudo registrar la comisión del cobro: " + ec.getMessage());
+                    }
+                }
+            }
 
             obj.put("estado", "exito");
             conectInstance.commit();
@@ -790,6 +873,29 @@ public class CajaDetalle {
             }
 
             conectInstance.insertArray(COMPONENT, cajaDetalle);
+
+            // Comisión del tipo de pago (tarjeta): movimiento negativo y su comprobante. Si falla, la venta igual queda
+            // (compra_venta ya la registró) y se avisa.
+            JSONArray comisiones = new JSONArray();
+            JSONObject tiposPagoVenta = obj.getJSONObject("data").getJSONObject("tipos_pago");
+            for (int i = 0; i < cajaDetalle.length(); i++) {
+                JSONObject det = cajaDetalle.getJSONObject(i);
+                JSONObject value = tiposPagoVenta.getJSONObject(det.getString("key_empresa_tipo_pago"));
+                JSONObject c = Comision.movimiento(value.getJSONObject("empresa_tipo_pago"), det, value.optDouble("monto_nacional", 0));
+                if (c == null) continue;
+                JSONObject pago = value.optJSONObject("pago_tarjeta");
+                if (pago != null && !pago.optString("key").isEmpty()) c.getJSONObject("data").put("pago_tarjeta", pago.getString("key"));
+                comisiones.put(c);
+            }
+            if (comisiones.length() > 0) {
+                try {
+                    Comision.asentar(comisiones, caja, caja.getString("key_empresa"), obj.getJSONObject("data").getString("key_usuario"), false);
+                    conectInstance.insertArray(COMPONENT, comisiones);
+                } catch (Exception ec) {
+                    ec.printStackTrace();
+                    obj.put("advertencia", "No se pudo registrar la comisión del cobro: " + ec.getMessage());
+                }
+            }
 
             conectInstance.commit();
         } catch (Exception e) {
