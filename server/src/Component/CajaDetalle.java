@@ -518,8 +518,18 @@ public class CajaDetalle {
             JSONObject respData = response.optJSONObject("data");
             String tipoCuotas = respData != null ? respData.optString("tipo", data.optString("tipo", "compra")) : data.optString("tipo", "compra");
             JSONObject asientoAmort = respData != null ? respData.optJSONObject("asiento_contable") : null;
+            // Ventas o compras de las cuotas cobradas (las devuelve compra_venta): con una sola, el movimiento queda
+            // ligado a ella y anular la venta también revierte el cobro; con varias, se guardan en data y compra_venta
+            // pide anular el cobro antes que la venta.
+            JSONArray keysCompraVenta = respData != null ? respData.optJSONArray("keys_compra_venta") : null;
             for (int i = 0; i < cajaDetalle.length(); i++) {
                 JSONObject det = cajaDetalle.getJSONObject(i);
+                if (keysCompraVenta != null && keysCompraVenta.length() == 1 && det.optString("key_compra_venta", "").isEmpty())
+                    det.put("key_compra_venta", keysCompraVenta.getString(0));
+                if (keysCompraVenta != null && keysCompraVenta.length() > 1) {
+                    JSONObject d = det.optJSONObject("data") != null ? det.getJSONObject("data") : new JSONObject();
+                    det.put("data", d.put("keys_compra_venta", keysCompraVenta));
+                }
                 if ("compra".equals(tipoCuotas)) det.put("monto", -Math.abs(det.getDouble("monto")));
                 if (asientoAmort != null && !asientoAmort.optString("key").isEmpty()) {
                     det.put("key_comprobante", asientoAmort.getString("key"));
