@@ -968,8 +968,13 @@ public class Contabilidad {
         if (iva > 0)
             detalle.put(new JSONObject().put("key_cuenta_contable", key_cuenta_iva)
                     .put("glosa", "IVA credito fiscal - " + glosa).put("debe", iva).put("tags", tags));
-        detalle.put(new JSONObject().put("key_cuenta_contable", data.getString("__cuenta_tipo_pago"))
-                .put("glosa", glosa).put("haber", monto).put("tags", tags));
+        // Tipo de pago en moneda extranjera: la cuenta lleva su saldo en esa moneda (haber_me); asiento_contable/set
+        // guarda lo que recibe, sin calcularlo.
+        JSONObject lineaPago = new JSONObject().put("key_cuenta_contable", data.getString("__cuenta_tipo_pago"))
+                .put("glosa", glosa).put("haber", monto).put("tags", tags);
+        if (data.optDouble("tipo_cambio", 1) != 1)
+            lineaPago.put("haber_me", Math.round(monto_me * 100.0) / 100.0);
+        detalle.put(lineaPago);
 
         JSONObject comprobante = new JSONObject()
                 .put("tipo", "egreso")
@@ -1057,7 +1062,10 @@ public class Contabilidad {
                 .put("key_sucursal", caja.optString("key_sucursal"));
 
         JSONArray detalle = new JSONArray();
-        detalle.put(new JSONObject().put("key_cuenta_contable", key_cuenta_tipo_pago).put("glosa", glosa).put("debe", monto).put("tags", tags));
+        JSONObject lineaPago = new JSONObject().put("key_cuenta_contable", key_cuenta_tipo_pago).put("glosa", glosa).put("debe", monto).put("tags", tags);
+        if (gasto.optDouble("tipo_cambio", 1) != 1)
+            lineaPago.put("debe_me", Math.round(monto_me * 100.0) / 100.0);
+        detalle.put(lineaPago);
         JSONObject ret = extra.optJSONObject("retencion");
         if (ret != null) {
             // Inversa del asiento con retención (ver gasto): gasto por el acordado, retenciones y su gasto si se asumió.
