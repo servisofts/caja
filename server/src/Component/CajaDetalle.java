@@ -5,6 +5,7 @@ import org.json.JSONObject;
 
 import Contabilidad.Comision;
 import Contabilidad.Contabilidad;
+import Contabilidad.Ingreso;
 import Servisofts.SPG;
 import Servisofts.SPGConect;
 import Servisofts.SUtil;
@@ -54,6 +55,9 @@ public class CajaDetalle {
             case "anularGasto":
                 anularGasto(obj, session);
                 break;
+            case "anularIngreso":
+                anularIngreso(obj, session);
+                break;
             case "comisionesPagos":
                 comisionesPagos(obj);
                 break;
@@ -100,6 +104,25 @@ public class CajaDetalle {
             conectInstance = new ConectInstance();
             conectInstance.Transacction();
             Contabilidad.anularGasto(obj, conectInstance);
+            conectInstance.commit();
+            obj.put("estado", "exito");
+        } catch (Exception e) {
+            if (conectInstance != null) conectInstance.rollback();
+            obj.put("estado", "error");
+            obj.put("error", e.getMessage());
+            e.printStackTrace();
+        } finally {
+            if (conectInstance != null) conectInstance.close();
+        }
+    }
+
+    /** Anula un ingreso de caja (Contabilidad.Ingreso). */
+    public static void anularIngreso(JSONObject obj, SSSessionAbstract session) {
+        ConectInstance conectInstance = null;
+        try {
+            conectInstance = new ConectInstance();
+            conectInstance.Transacction();
+            Ingreso.anular(obj, conectInstance);
             conectInstance.commit();
             obj.put("estado", "exito");
         } catch (Exception e) {
@@ -1249,6 +1272,9 @@ public class CajaDetalle {
             if ("gasto".equals(data.optString("tipo"))) {
                 Contabilidad.prepararGasto(obj, conectInstance);
             }
+            if ("ingreso".equals(data.optString("tipo"))) {
+                Ingreso.preparar(obj);
+            }
             JSONObject newData = new JSONObject(data.toString());
             newData.remove("__caja");
             newData.remove("__cuenta_tipo_pago");
@@ -1259,7 +1285,7 @@ public class CajaDetalle {
                     Contabilidad.gasto(obj, conectInstance);
                     break;
                 case "ingreso":
-                    Contabilidad.ingreso(obj, conectInstance);
+                    Ingreso.asentar(obj, conectInstance);
                     break;
                 case "ingreso_efectivo":
                     Contabilidad.ingreso_efectivo(obj);
