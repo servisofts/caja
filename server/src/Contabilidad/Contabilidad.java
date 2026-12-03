@@ -866,6 +866,11 @@ public class Contabilidad {
                 .put("con_factura", con_factura)
                 .put("nit", data.optString("nit", ""))
                 .put("nro_factura", data.optString("nro_factura", "")));
+        // Centro de costo (unidad de negocio) del gasto: contabilidad guarda el reparto 100 % y lo valida (empresa).
+        String key_centro_costo = data.optString("key_centro_costo", "");
+        if (!key_centro_costo.isEmpty() && !"null".equals(key_centro_costo))
+            data.getJSONObject("data").put("key_centro_costo", key_centro_costo);
+        data.remove("key_centro_costo");
         if (calcRet != null)
             data.getJSONObject("data").put("retencion", calcRet.getJSONObject("retencion"));
         data.remove("retencion");
@@ -894,6 +899,12 @@ public class Contabilidad {
                     : resp.optString("error", "Error al calcular los impuestos del gasto."));
         JSONObject calc = resp.getJSONObject("data");
         return calc.optBoolean("activo", false) ? calc : null;
+    }
+
+    /** tags de las líneas de gasto: con key_centro_costo si el gasto lo tiene (copia; tags se comparte). */
+    private static JSONObject tagsGasto(JSONObject tags, JSONObject extra) {
+        String k = extra == null ? "" : extra.optString("key_centro_costo", "");
+        return k.isEmpty() ? tags : new JSONObject(tags.toString()).put("key_centro_costo", k);
     }
 
     public static void gasto(JSONObject obj, ConectInstance conectInstance) throws Exception {
@@ -949,7 +960,7 @@ public class Contabilidad {
             // Gasto por el monto acordado; cada componente a su cuenta por pagar; si la asume la empresa, su costo a la
             // cuenta de gasto de la retención; del pago sale lo que recibe el proveedor (data.monto ya es ese).
             detalle.put(new JSONObject().put("key_cuenta_contable", extra.getString("key_cuenta_contable"))
-                    .put("glosa", glosa).put("debe", ret.getDouble("monto_acordado")).put("tags", tags));
+                    .put("glosa", glosa).put("debe", ret.getDouble("monto_acordado")).put("tags", tagsGasto(tags, extra)));
             JSONArray lr = ret.getJSONArray("lineas");
             for (int i = 0; i < lr.length(); i++) {
                 JSONObject l = lr.getJSONObject(i);
@@ -958,13 +969,13 @@ public class Contabilidad {
                 String g = "Retencion " + l.optString("descripcion") + " - " + glosa;
                 if ("asumir".equals(ret.optString("modo")))
                     detalle.put(new JSONObject().put("key_cuenta_contable", l.getString("key_cuenta_gasto"))
-                            .put("glosa", g).put("debe", l.getDouble("monto")).put("tags", tags));
+                            .put("glosa", g).put("debe", l.getDouble("monto")).put("tags", tagsGasto(tags, extra)));
                 detalle.put(new JSONObject().put("key_cuenta_contable", l.getString("key_cuenta_contable"))
                         .put("glosa", g).put("haber", l.getDouble("monto")).put("tags", tags));
             }
         } else
         detalle.put(new JSONObject().put("key_cuenta_contable", extra.getString("key_cuenta_contable"))
-                .put("glosa", glosa).put("debe", Math.round((monto - iva) * 100.0) / 100.0).put("tags", tags));
+                .put("glosa", glosa).put("debe", Math.round((monto - iva) * 100.0) / 100.0).put("tags", tagsGasto(tags, extra)));
         if (iva > 0)
             detalle.put(new JSONObject().put("key_cuenta_contable", key_cuenta_iva)
                     .put("glosa", "IVA credito fiscal - " + glosa).put("debe", iva).put("tags", tags));
@@ -1070,7 +1081,7 @@ public class Contabilidad {
         if (ret != null) {
             // Inversa del asiento con retención (ver gasto): gasto por el acordado, retenciones y su gasto si se asumió.
             detalle.put(new JSONObject().put("key_cuenta_contable", extra.getString("key_cuenta_contable")).put("glosa", glosa)
-                    .put("haber", ret.getDouble("monto_acordado")).put("tags", tags));
+                    .put("haber", ret.getDouble("monto_acordado")).put("tags", tagsGasto(tags, extra)));
             JSONArray lr = ret.getJSONArray("lineas");
             for (int i = 0; i < lr.length(); i++) {
                 JSONObject l = lr.getJSONObject(i);
@@ -1078,13 +1089,13 @@ public class Contabilidad {
                     continue;
                 if ("asumir".equals(ret.optString("modo")))
                     detalle.put(new JSONObject().put("key_cuenta_contable", l.getString("key_cuenta_gasto")).put("glosa", glosa)
-                            .put("haber", l.getDouble("monto")).put("tags", tags));
+                            .put("haber", l.getDouble("monto")).put("tags", tagsGasto(tags, extra)));
                 detalle.put(new JSONObject().put("key_cuenta_contable", l.getString("key_cuenta_contable")).put("glosa", glosa)
                         .put("debe", l.getDouble("monto")).put("tags", tags));
             }
         } else {
         detalle.put(new JSONObject().put("key_cuenta_contable", extra.getString("key_cuenta_contable")).put("glosa", glosa)
-                .put("haber", Math.round((monto - iva) * 100.0) / 100.0).put("tags", tags));
+                .put("haber", Math.round((monto - iva) * 100.0) / 100.0).put("tags", tagsGasto(tags, extra)));
         if (iva > 0 && !key_cuenta_iva.isEmpty())
             detalle.put(new JSONObject().put("key_cuenta_contable", key_cuenta_iva).put("glosa", glosa).put("haber", iva).put("tags", tags));
         }
