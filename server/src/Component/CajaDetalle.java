@@ -1252,6 +1252,9 @@ public class CajaDetalle {
         }
     }
 
+    private static final java.util.Set<String> TIPOS_DADOS_DE_BAJA = java.util.Set.of(
+            "ingreso_efectivo", "egreso_efectivo", "ingreso_banco", "egreso_banco", "pago_servicio", "amortizacion");
+
     public static void registro(JSONObject obj, SSSessionAbstract session) {
         ConectInstance conectInstance = null;
         try {
@@ -1260,6 +1263,13 @@ public class CajaDetalle {
             conectInstance.Transacction();
 
             JSONObject data = obj.getJSONObject("data");
+
+            // Movimientos del sistema viejo: usaban la cuenta copiada del punto de venta a la caja.
+            // Se rechazan a propósito (2026-12-10): mejor un error que un asiento con esa cuenta.
+            if (TIPOS_DADOS_DE_BAJA.contains(data.optString("tipo"))) {
+                throw new Exception("El movimiento de caja \"" + data.optString("tipo")
+                        + "\" ya no se usa. Use Registrar ingreso, Registrar gasto o Traspaso.");
+            }
 
             if (data.has("key")) {
                 data.put("key", data.getString("key"));
@@ -1286,31 +1296,6 @@ public class CajaDetalle {
                     break;
                 case "ingreso":
                     Ingreso.asentar(obj, conectInstance);
-                    break;
-                case "ingreso_efectivo":
-                    Contabilidad.ingreso_efectivo(obj);
-                    break;
-                // case "amortizacion": Contabilidad.amortizacion(obj); break;
-                case "ingreso_banco":
-                    Contabilidad.ingreso_banco(obj, conectInstance);
-                    break;
-                case "egreso_banco":
-                    // obj.getJSONObject("data").put("monto",
-                    // obj.getJSONObject("dat|a").getDouble("monto")*-1);
-                    Contabilidad.egreso_banco(obj, conectInstance);
-                    // obj.getJSONObject("data").put("monto",
-                    // obj.getJSONObject("data").getDouble("monto")*-1);
-                    break;
-                case "egreso_efectivo":
-                    obj.getJSONObject("data").put("monto", obj.getJSONObject("data").getDouble("monto") * -1);
-                    Contabilidad.egreso_efectivo(obj, conectInstance);
-                    obj.getJSONObject("data").put("monto", obj.getJSONObject("data").getDouble("monto") * -1);
-                    break;
-
-                case "pago_servicio":
-                    obj.getJSONObject("data").put("monto", obj.getJSONObject("data").getDouble("monto") * -1);
-                    Contabilidad.pago_servicio(obj);
-                    obj.getJSONObject("data").put("monto", obj.getJSONObject("data").getDouble("monto") * -1);
                     break;
                 default:
                     break;
